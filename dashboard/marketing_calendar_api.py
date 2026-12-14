@@ -784,6 +784,31 @@ def complete_task(task_id):
         return jsonify({'success': False, 'error': str(e)}), 500
 
 
+@marketing_calendar_bp.route('/tasks/<int:task_id>/ignore', methods=['POST'])
+def ignore_task(task_id):
+    """Remove a task from the active queue without deleting its audit trail."""
+    task = MarketingTask.query.get(task_id)
+    if not task:
+        return jsonify({'success': False, 'error': 'Task not found'}), 404
+
+    data = request.get_json() or {}
+    task.status = TaskStatus.CANCELLED
+    task.completed_at = datetime.utcnow()
+    task.executed_by = data.get('executed_by', 'dashboard')
+    task.execution_log = data.get('execution_log', 'Ignored from the dashboard priority queue')
+    task.updated_at = datetime.utcnow()
+
+    try:
+        db.session.commit()
+        return jsonify({
+            'success': True,
+            'message': f'Task "{task.task_name}" ignored'
+        })
+    except Exception as e:
+        db.session.rollback()
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+
 # ============ CONTENT TEMPLATES ============
 
 @marketing_calendar_bp.route('/templates', methods=['GET'])

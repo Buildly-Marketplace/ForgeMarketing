@@ -187,6 +187,39 @@
         </div>
     </div>
 
+    <!-- First Priorities -->
+    <div class="bg-white rounded-lg p-6 card-shadow">
+        <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 mb-4">
+            <div>
+                <h3 class="text-xl font-semibold">First Priorities</h3>
+                <p class="text-sm text-gray-600">Complete an item when it is done, or ignore it to clear it from the active queue without deleting its record.</p>
+            </div>
+            <a href="/content-calendar" class="text-sm text-blue-600 hover:text-blue-800">Open task board →</a>
+        </div>
+        <div class="space-y-2" aria-live="polite">
+            <template x-for="item in priorityItems" :key="'priority-' + item.id">
+                <div class="border border-gray-200 rounded-lg p-3 flex flex-col sm:flex-row sm:items-center gap-3">
+                    <div class="flex-1 min-w-0">
+                        <div class="flex flex-wrap items-center gap-2">
+                            <p class="font-medium text-gray-900" x-text="item.task_name"></p>
+                            <span class="text-xs px-2 py-0.5 rounded-full bg-gray-100 text-gray-700" x-text="item.priority || 'medium'"></span>
+                        </div>
+                        <p class="text-xs text-gray-600 mt-1"><span x-text="item.queueLabel"></span> · <span x-text="formatTaskDate(item.scheduled_date)"></span></p>
+                    </div>
+                    <div class="flex gap-2 shrink-0">
+                        <button @click="updatePriorityTask(item, 'complete')" :disabled="priorityActionId === item.id" class="bg-green-600 text-white px-3 py-1.5 rounded text-sm hover:bg-green-700 disabled:opacity-50">
+                            <i class="fas fa-check mr-1"></i>Complete
+                        </button>
+                        <button @click="updatePriorityTask(item, 'ignore')" :disabled="priorityActionId === item.id" class="bg-gray-100 text-gray-700 px-3 py-1.5 rounded text-sm hover:bg-gray-200 disabled:opacity-50">
+                            Ignore
+                        </button>
+                    </div>
+                </div>
+            </template>
+            <p x-show="priorityItems.length === 0" class="text-sm text-gray-500 py-3">No active priorities right now.</p>
+        </div>
+    </div>
+
     <!-- Intern Action Board -->
     <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6">
         <div class="bg-white rounded-lg p-6 card-shadow">
@@ -287,6 +320,8 @@ function dashboard() {
         needsReview: [],
         readyToSchedule: [],
         performanceChecks: [],
+        priorityItems: [],
+        priorityActionId: null,
         leadRadar: {
             candidateCounts: {},
             recentLeads: [],
@@ -486,10 +521,22 @@ function dashboard() {
                 const tasks = tasksData.success ? tasksData.data : [];
                 const today = new Date().toISOString().split('T')[0];
 
-                this.dueToday = tasks.filter(t => (t.scheduled_date || '').startsWith(today) && t.status !== 'completed').slice(0, 5);
+                const activeTasks = tasks.filter(t => !['completed', 'cancelled', 'failed'].includes(t.status));
+                const priorityRank = {critical: 0, high: 1, medium: 2, low: 3};
+                const byPriority = (a, b) => {
+                    const priorityDifference = (priorityRank[a.priority] ?? 4) - (priorityRank[b.priority] ?? 4);
+                    if (priorityDifference !== 0) return priorityDifference;
+                    return String(a.scheduled_date || '').localeCompare(String(b.scheduled_date || ''));
+                };
+
+                this.dueToday = activeTasks.filter(t => (t.scheduled_date || '').startsWith(today)).sort(byPriority).slice(0, 5);
                 this.needsReview = tasks.filter(t => t.status === 'draft' || t.status === 'in_progress').slice(0, 5);
                 this.readyToSchedule = tasks.filter(t => t.status === 'scheduled').slice(0, 5);
                 this.performanceChecks = tasks.filter(t => t.status === 'completed').slice(0, 5);
+                this.priorityItems = activeTasks.sort(byPriority).slice(0, 5).map(t => ({
+                    ...t,
+                    queueLabel: (t.scheduled_date || '').startsWith(today) ? 'Due today' : (t.status === 'draft' || t.status === 'in_progress' ? 'Needs review' : 'Ready to schedule')
+                }));
 
                 const campaigns = campaignsData.success ? campaignsData.data : [];
                 const activeCampaigns = campaigns.filter(c => c.status === 'active');
@@ -504,6 +551,37 @@ function dashboard() {
                 }
             } catch (error) {
                 console.error('Failed to load marketing queue:', error);
+            }
+        },
+
+        formatTaskDate(value) {
+            if (!value) return 'No date';
+            const date = new Date(value);
+            return Number.isNaN(date.getTime()) ? value : date.toLocaleDateString();
+        },
+
+        async updatePriorityTask(task, action) {
+            if (this.priorityActionId) return;
+            this.priorityActionId = task.id;
+            try {
+                const url = action === 'complete'
+                    ? `/api/marketing/tasks/${task.id}/complete`
+                    : `/api/marketing/tasks/${task.id}/ignore`;
+                const response = await fetch(url, {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({executed_by: typeof CURRENT_USER !== 'undefined' && CURRENT_USER ? CURRENT_USER : 'dashboard'})
+                });
+                const result = await response.json();
+                if (!response.ok || !result.success) {
+                    throw new Error(result.error || 'Unable to update task');
+                }
+                showNotification(action === 'complete' ? 'Priority marked complete' : 'Priority ignored', 'success');
+                await this.loadMarketingWorkQueue();
+            } catch (error) {
+                showNotification(error.message || 'Unable to update priority', 'error');
+            } finally {
+                this.priorityActionId = null;
             }
         },
         
